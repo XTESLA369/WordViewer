@@ -5,7 +5,7 @@
  * 改了本站代码后请把 VERSION 加一，否则老用户会继续用缓存。
  */
 
-const VERSION = 'wordreviewer-v7';
+const VERSION = 'wordreviewer-v8';
 
 const SHELL = [
   './',

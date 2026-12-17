@@ -113,28 +113,75 @@ function openDB() {
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'k' });
       if (!db.objectStoreNames.contains('examples')) db.createObjectStore('examples', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      // 这个连接随时可能失效：iOS 切到后台会被系统回收，别的标签页升级版本也会把它挤掉。
+      // 不处理的话之后每次 db.transaction() 都会抛
+      // "Failed to execute 'transaction' on 'IDBDatabase': The database connection is closing."
+      // 所以一旦失效就把缓存作废，下一条事务会重新建连接。
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          /* 已经关了 */
+        }
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
+    req.onblocked = () => {
+      // 别处还开着旧版本的连接，等它关掉即可
+      console.warn('IndexedDB 升级被另一个页面阻塞');
+    };
   });
   return dbPromise;
 }
 
+/**
+ * 跑一个事务。连接失效时自动重连一次再试 —— 我们用的全是幂等操作
+ * （get / put / delete / clear），重试不会有副作用。
+ */
 async function tx(store, mode, fn) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
-    const os = t.objectStore(store);
-    let request = null;
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const db = await openDB();
     try {
-      request = fn(os);
+      return await new Promise((resolve, reject) => {
+        let request = null;
+        try {
+          const t = db.transaction(store, mode);
+          const os = t.objectStore(store);
+          request = fn(os);
+          t.oncomplete = () => resolve(request && 'result' in request ? request.result : undefined);
+          t.onerror = () => reject(t.error || new Error('IndexedDB 事务失败'));
+          t.onabort = () => reject(t.error || new Error('IndexedDB 事务被中止'));
+        } catch (err) {
+          reject(err);
+        }
+      });
     } catch (err) {
-      reject(err);
-      return;
+      lastErr = err;
+      const retryable =
+        err &&
+        (err.name === 'InvalidStateError' ||
+          err.name === 'NotFoundError' ||
+          err.name === 'TransactionInactiveError');
+      if (attempt === 0 && retryable) {
+        dbPromise = null; // 丢掉这个失效的连接，下一轮重新 open
+        await new Promise((r) => setTimeout(r, 60));
+        continue;
+      }
+      throw err;
     }
-    t.oncomplete = () => resolve(request && 'result' in request ? request.result : undefined);
-    t.onerror = () => reject(t.error || new Error('IndexedDB 事务失败'));
-    t.onabort = () => reject(t.error || new Error('IndexedDB 事务被中止'));
-  });
+  }
+  throw lastErr;
 }
 
 const idbGet = (store, key) => tx(store, 'readonly', (os) => os.get(key));
@@ -1441,9 +1488,15 @@ function renderSettings() {
           'div',
           { class: 'row__label' },
           '手动更新',
-          h('div', { class: 'row__sub' }, '表格改完后，重新选一次文件即可同步，复习进度不会丢'),
+          h(
+            'div',
+            { class: 'row__sub' },
+            canReuseHandle()
+              ? '直接重读上次那个文件，不用再选；复习进度不会丢'
+              : '表格改完后点一下即可同步，复习进度不会丢',
+          ),
         ),
-        h('button', { class: 'btn', type: 'button', onclick: () => pickFile() }, '更新'),
+        h('button', { class: 'btn', type: 'button', onclick: () => startImport(true) }, '更新'),
       ),
       h(
         'div',
@@ -1859,11 +1912,79 @@ function switchTab(tab) {
 
 let importing = false;
 
-function pickFile() {
+// File System Access 的文件句柄。支持的浏览器（桌面 Chrome / Edge）会把它存进
+// IndexedDB，这样「手动更新」可以直接重读同一个文件，不用再弹选择器。
+// iOS Safari 没有这个 API，只能重新选 —— 见 startImport()。
+let numbersHandle = null;
+let warnedNoHandle = false;
+
+/** 有没有记住的文件句柄（决定「更新」按钮是直接读还是重新选）。 */
+const canReuseHandle = () => !!numbersHandle;
+
+async function ensureHandlePermission(handle) {
+  try {
+    const opts = { mode: 'read' };
+    if ((await handle.queryPermission(opts)) === 'granted') return true;
+    return (await handle.requestPermission(opts)) === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+async function rememberHandle(handle) {
+  numbersHandle = handle;
+  try {
+    await idbPut('meta', { k: 'fileHandle', handle });
+  } catch {
+    /* 有些环境不支持把句柄存进 IndexedDB，忽略即可 */
+  }
+}
+
+/**
+ * 导入 Numbers 文件。
+ * reuse=true 时先尝试复用上次记住的文件句柄（「手动更新」走这条）。
+ */
+async function startImport(reuse = false) {
+  if (importing) return;
+
+  // 1. 复用上次数文件（桌面 Chrome / Edge）
+  if (reuse && numbersHandle) {
+    if (await ensureHandlePermission(numbersHandle)) {
+      try {
+        await importNumbersFile(await numbersHandle.getFile());
+        return;
+      } catch (err) {
+        console.warn('复用文件句柄失败，改为重新选择', err);
+      }
+    }
+  } else if (reuse && typeof window.showOpenFilePicker !== 'function' && !warnedNoHandle) {
+    // iOS Safari / Firefox：没有 File System Access API，拿不到文件句柄
+    warnedNoHandle = true;
+    toast('iOS 上更新需要重新选一次文件（系统限制），选完会自动同步', 3400);
+  }
+
+  // 2. 用 File System Access API 选，选完记住句柄
+  if (typeof window.showOpenFilePicker === 'function') {
+    try {
+      const [handle] = await window.showOpenFilePicker({ multiple: false });
+      if (handle) {
+        await rememberHandle(handle);
+        await importNumbersFile(await handle.getFile());
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return; // 用户取消
+      console.warn('File System Access API 失败，退回 <input>', err);
+    }
+  }
+
+  // 3. 兜底：普通 <input type=file>
   const input = $('#filePicker');
   input.value = '';
   input.click();
 }
+
+const pickFile = () => startImport(false);
 
 function pickExampleFile() {
   const input = $('#examplePicker');
@@ -2009,11 +2130,30 @@ async function init() {
 
   initFilePicker();
 
+  // 存储层出错时别再静默吞掉（iOS 上连接被回收的情况以前会变成 unhandledrejection）
+  let lastStorageToast = 0;
+  window.addEventListener('unhandledrejection', (e) => {
+    const msg = String((e.reason && e.reason.message) || e.reason || '');
+    if (!/IndexedDB|IDBDatabase|transaction|object store/i.test(msg)) return;
+    if (Date.now() - lastStorageToast < 5000) return;
+    lastStorageToast = Date.now();
+    toast(`存储出错：${msg}`, 4200);
+  });
+
   try {
     await loadLibrary();
   } catch (err) {
     console.error(err);
   }
+
+  // 恢复上次记住的 Numbers 文件句柄（桌面 Chrome / Edge 才有）
+  try {
+    const row = await idbGet('meta', 'fileHandle');
+    if (row && row.handle) numbersHandle = row.handle;
+  } catch {
+    /* 句柄读不到就退回重新选文件 */
+  }
+
   render();
 
   // 从后台切回来时，重新算一遍到期情况
