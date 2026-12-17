@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+    />
+    <title>背单词</title>
+    <meta name="description" content="从 Numbers 表格读取的艾宾浩斯单词复习卡片" />
+
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="背单词" />
+    <meta name="theme-color" content="#4f46e5" />
+    <meta name="format-detection" content="telephone=no" />
+
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="icon" href="./icons/favicon-32.png" sizes="32x32" />
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <h1 class="topbar__title" id="title">复习</h1>
+        <div class="topbar__meta" id="counts"></div>
+      </header>
+
+      <main class="view" id="view"></main>
+
+      <nav class="tabbar" id="tabbar">
+        <button class="tab" data-tab="review" type="button">
+          <svg class="tab__icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect
+              x="3" y="5" width="18" height="14" rx="3.5"
+              fill="none" stroke="currentColor" stroke-width="1.9"
+            />
+            <path
+              d="M7 10h10M7 14h6"
+              stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+            />
+          </svg>
+          <span class="tab__label">复习</span>
+        </button>
+        <button class="tab" data-tab="auto" type="button">
+          <svg class="tab__icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M8.4 5.5v13a1 1 0 0 0 1.53.85l10.3-6.5a1 1 0 0 0 0-1.7L9.93 4.65A1 1 0 0 0 8.4 5.5Z"
+              fill="currentColor"
+            />
+          </svg>
+          <span class="tab__label">轮播</span>
+        </button>
+        <button class="tab" data-tab="settings" type="button">
+          <svg class="tab__icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.9" />
+            <path
+              d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.9 1.9M7.4 16.6l-1.9 1.9M18.5 18.5l-1.9-1.9M7.4 7.4 5.5 5.5"
+              stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+            />
+          </svg>
+          <span class="tab__label">设置</span>
+        </button>
+      </nav>
+    </div>
+
+    <input type="file" id="filePicker" hidden />
+    <input type="file" id="examplePicker" hidden />
+    <div class="toast" id="toast" hidden></div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
